@@ -1,0 +1,279 @@
+<?php
+error_reporting(E_ALL);
+ini_set('display_errors', 1);
+session_start();
+
+/* ===== DATABASE CONNECTION ===== */
+try {
+    $db = new PDO("sqlite:lonjezo.db");
+    $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+} catch (Exception $e) {
+    die("Database connection failed: " . $e->getMessage());
+}
+
+/* ===== TABLE INITIALIZATION ===== */
+$db->exec("
+CREATE TABLE IF NOT EXISTS users(
+    id INTEGER PRIMARY KEY,
+    username TEXT UNIQUE,
+    password TEXT,
+    role TEXT DEFAULT 'student'
+);
+CREATE TABLE IF NOT EXISTS profiles(
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER,
+    fullname TEXT,
+    email TEXT,
+    phone TEXT,
+    program TEXT
+);
+");
+
+/* ===== SEED DEFAULT USERS ===== */
+$defaultUsers = [
+    ['admin', 'admin123', 'admin'],
+    ['staff', 'staff123', 'staff']
+];
+foreach ($defaultUsers as $u) {
+    $check = $db->prepare("SELECT 1 FROM users WHERE username=?");
+    $check->execute([$u[0]]);
+    if (!$check->fetch()) {
+        $db->prepare("INSERT INTO users(username,password,role) VALUES(?,?,?)")
+           ->execute([$u[0], password_hash($u[1], PASSWORD_DEFAULT), $u[2]]);
+        
+        // Create an empty profile for them so the profile page doesn't crash
+        $uid = $db->lastInsertId();
+        $db->prepare("INSERT INTO profiles(user_id,fullname) VALUES(?,?)")
+           ->execute([$uid, ucfirst($u[0]) . " User"]);
+    }
+}
+
+/* ===== ROUTING & LOGIC ===== */
+$page = $_GET['page'] ?? 'login';
+$error = "";
+
+// 1. Login Logic
+if ($page == "login" && isset($_POST['login'])) {
+    $stmt = $db->prepare("SELECT * FROM users WHERE username=?");
+    $stmt->execute([$_POST['username']]);
+    $user = $stmt->fetch();
+    if ($user && password_verify($_POST['password'], $user['password'])) {
+        $_SESSION['user'] = $user;
+        header("Location: ?page=dashboard");
+        exit;
+    } else {
+        $error = "Invalid username or password.";
+    }
+}
+
+// 2. Registration Logic
+if ($page == "register" && isset($_POST['register'])) {
+    $db->prepare("INSERT INTO users(username,password) VALUES(?,?)")
+       ->execute([$_POST['username'], password_hash($_POST['password'], PASSWORD_DEFAULT)]);
+    $uid = $db->lastInsertId();
+    $db->prepare("INSERT INTO profiles(user_id,fullname,email,phone,program) VALUES(?,?,?,?,?)")
+       ->execute([$uid, $_POST['fullname'], $_POST['email'], $_POST['phone'], $_POST['program']]);
+    header("Location: ?page=login&msg=registered");
+    exit;
+}
+
+// 3. Reset Logic (Public)
+if ($page == "reset" && isset($_POST['reset'])) {
+    $db->prepare("UPDATE users SET password=? WHERE username=?")
+       ->execute([password_hash($_POST['new_password'], PASSWORD_DEFAULT), $_POST['username']]);
+    header("Location: ?page=login&msg=reset_success");
+    exit;
+}
+
+// 4. Logout Logic
+if ($page == "logout") {
+    session_destroy();
+    header("Location: ?page=login");
+    exit;
+}
+
+/* ===== AUTH GUARD ===== */
+$public_pages = ['login', 'register', 'reset'];
+if (!in_array($page, $public_pages) && !isset($_SESSION['user'])) {
+    header("Location: ?page=login");
+    exit;
+}
+
+$role = $_SESSION['user']['role'] ?? '';
+$current_user_id = $_SESSION['user']['id'] ?? 0;
+?>
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LONJEZO ONLINE ACADEMY</title>
+    <style>
+        :root { --primary: #0b2c5f; --secondary: #f5b400; --bg: #f4f6fb; }
+        body { margin:0; font-family: 'Segoe UI', Tahoma, sans-serif; background: var(--bg); color: #333; }
+        
+        /* Sidebar */
+        .sidebar { width: 240px; height: 100vh; position: fixed; background: var(--primary); color: #fff; padding-top: 20px; }
+        .sidebar img { width: 100px; display: block; margin: 0 auto 20px; border-radius: 50%; background: #fff; padding: 5px; }
+        .sidebar a { display: block; padding: 15px 25px; color: #fff; text-decoration: none; transition: 0.3s; }
+        .sidebar a:hover { background: var(--secondary); color: #000; }
+        
+        /* Main Layout */
+        .topbar { margin-left: 240px; background: #fff; padding: 15px 30px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); font-weight: bold; }
+        .content { margin-left: 240px; padding: 30px; }
+        
+        /* Components */
+        .hero { background: var(--primary); color: #fff; padding: 40px; border-radius: 15px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 20px; }
+        .card { background: #fff; padding: 25px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); }
+        
+        /* Forms */
+        .auth-container { max-width: 400px; margin: 80px auto; background: #fff; padding: 40px; border-radius: 15px; box-shadow: 0 10px 25px rgba(0,0,0,0.1); }
+        input, select { padding: 12px; width: 100%; margin: 10px 0; border: 1px solid #ddd; border-radius: 5px; box-sizing: border-box; }
+        button { background: var(--secondary); color: #000; border: none; padding: 12px; width: 100%; border-radius: 5px; font-weight: bold; cursor: pointer; transition: 0.3s; }
+        button:hover { background: #e0a500; }
+        .error { color: #d9534f; font-size: 0.9em; text-align: center; margin-bottom: 10px; }
+    </style>
+</head>
+<body>
+
+<?php if (in_array($page, $public_pages)): ?>
+    <div class="auth-container">
+        <h2 style="text-align:center; color: var(--primary);">LONJEZO ACADEMY</h2>
+        
+        <?php if($page == "login"): ?>
+            <form method="POST">
+                <h3>Login</h3>
+                <?php if($error): ?> <div class="error"><?= $error ?></div> <?php endif; ?>
+                <input name="username" placeholder="Username" required>
+                <input type="password" name="password" placeholder="Password" required>
+                <button name="login">Sign In</button>
+            </form>
+            <p style="text-align:center">
+                <a href="?page=register">Create Account</a> | 
+                <a href="?page=reset">Forgot Password?</a>
+            </p>
+
+        <?php elseif($page == "register"): ?>
+            <form method="POST">
+                <h3>Student Registration</h3>
+                <input name="fullname" placeholder="Full Name" required>
+                <input name="username" placeholder="Choose Username" required>
+                <input type="password" name="password" placeholder="Password" required>
+                <input type="email" name="email" placeholder="Email Address">
+                <input name="phone" placeholder="Phone Number">
+                <input name="program" placeholder="Degree Program (e.g. IT, Business)">
+                <button name="register">Register Now</button>
+            </form>
+            <p style="text-align:center"><a href="?page=login">Back to Login</a></p>
+
+        <?php elseif($page == "reset"): ?>
+            <form method="POST">
+                <h3>Reset Password</h3>
+                <input name="username" placeholder="Confirm Username" required>
+                <input type="password" name="new_password" placeholder="New Password" required>
+                <button name="reset">Update Password</button>
+            </form>
+            <p style="text-align:center"><a href="?page=login">Back to Login</a></p>
+        <?php endif; ?>
+    </div>
+
+<?php else: ?>
+    <div class="sidebar">
+        <h3 style="text-align:center">LONJEZO</h3>
+        <a href="?page=dashboard">🏠 Dashboard</a>
+
+        <?php if($role == "student"): ?>
+            <a href="#">📚 My Courses</a>
+            <a href="#">📝 Assignments</a>
+            <a href="#">🧪 Results</a>
+        <?php endif; ?>
+
+        <?php if($role == "staff"): ?>
+            <a href="#">⬆ Upload Materials</a>
+            <a href="#">👨‍🎓 Student List</a>
+            <a href="#">📊 Grading</a>
+        <?php endif; ?>
+
+        <?php if($role == "admin"): ?>
+            <a href="?page=users">👥 Manage Users</a>
+            <a href="?page=reset_user">🔐 System Resets</a>
+        <?php endif; ?>
+
+        <a href="?page=profile">👤 My Profile</a>
+        <a href="?page=logout" style="margin-top:20px; color: #ff9999;">🚪 Logout</a>
+    </div>
+
+    <div class="topbar">
+        Hello, <?= htmlspecialchars($_SESSION['user']['username']) ?> 
+        <span style="float:right; font-weight:normal; color:#888;">Role: <?= ucfirst($role) ?></span>
+    </div>
+
+    <div class="content">
+
+        <?php if($page == "dashboard"): ?>
+            <div class="hero">
+                <div>
+                    <h1>Lonjezo Online Academy</h1>
+                    <p>Welcome back to your learning portal. Access your resources below.</p>
+                </div>
+            </div>
+
+            <div class="grid">
+                <?php if($role == "student"): ?>
+                    <div class="card"><h3>05</h3>Active Courses</div>
+                    <div class="card"><h3>02</h3>Pending Tasks</div>
+                <?php elseif($role == "staff"): ?>
+                    <div class="card"><h3>120</h3>Total Students</div>
+                    <div class="card"><h3>08</h3>Pending Reviews</div>
+                <?php elseif($role == "admin"): ?>
+                    <div class="card"><h3>System</h3>Health OK</div>
+                    <div class="card"><h3>Database</h3>SQLite Active</div>
+                <?php endif; ?>
+            </div>
+
+        <?php elseif($page == "profile"): ?>
+            <?php 
+                if(isset($_POST['save_profile'])){
+                    $db->prepare("UPDATE profiles SET fullname=?, email=?, phone=?, program=? WHERE user_id=?")
+                       ->execute([$_POST['fullname'], $_POST['email'], $_POST['phone'], $_POST['program'], $current_user_id]);
+                    echo "<script>alert('Profile Updated');</script>";
+                }
+                $pst = $db->prepare("SELECT * FROM profiles WHERE user_id = ?");
+                $pst->execute([$current_user_id]);
+                $p = $pst->fetch() ?: ['fullname'=>'', 'email'=>'', 'phone'=>'', 'program'=>''];
+            ?>
+            <div class="card" style="max-width: 600px;">
+                <h3>Edit Profile</h3>
+                <form method="POST">
+                    <label>Full Name</label>
+                    <input name="fullname" value="<?= htmlspecialchars($p['fullname']) ?>">
+                    <label>Email</label>
+                    <input name="email" value="<?= htmlspecialchars($p['email']) ?>">
+                    <label>Phone</label>
+                    <input name="phone" value="<?= htmlspecialchars($p['phone']) ?>">
+                    <label>Program</label>
+                    <input name="program" value="<?= htmlspecialchars($p['program']) ?>">
+                    <button name="save_profile">Update Info</button>
+                </form>
+            </div>
+
+        <?php elseif($page == "users" && $role == "admin"): ?>
+            <h3>System Users</h3>
+            <div class="grid">
+                <?php foreach($db->query("SELECT * FROM users") as $u): ?>
+                    <div class="card">
+                        <strong><?= htmlspecialchars($u['username']) ?></strong><br>
+                        Role: <?= ucfirst($u['role']) ?>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+
+        <?php endif; ?>
+    </div>
+<?php endif; ?>
+
+</body>
+  </html>
+  
